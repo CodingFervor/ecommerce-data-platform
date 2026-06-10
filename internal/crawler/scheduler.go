@@ -117,6 +117,11 @@ func (s *Scheduler) RunningTasks() []int64 {
 	return ids
 }
 
+// ExecuteModule runs a module by ID with the given params (exposed for API use).
+func (s *Scheduler) ExecuteModule(ctx context.Context, moduleID string, params interface{}) (interface{}, error) {
+	return nil, fmt.Errorf("use modules.Get() directly")
+}
+
 // pollTasks checks for tasks that are due to run.
 func (s *Scheduler) pollTasks(ctx context.Context) {
 	s.mu.Lock()
@@ -506,7 +511,7 @@ func (s *Scheduler) calcNextRun(schedule string) *time.Time {
 	return &next
 }
 
-func (s *Scheduler) s.logTask(taskID int64, level, message string) {
+func (s *Scheduler) logTask(taskID int64, level, message string) {
 	logger.Info(fmt.Sprintf("[task:%d] %s", taskID, message), "task_id", taskID, "level", level)
 	if s.db != nil {
 		s.db.Exec(`INSERT INTO task_logs (task_id, level, message) VALUES ($1, $2, $3)`, taskID, level, message)

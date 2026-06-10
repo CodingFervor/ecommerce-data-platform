@@ -37,7 +37,7 @@ CREATE TABLE data_sources (
     tenant_id BIGINT NOT NULL REFERENCES tenants(id),
     name VARCHAR(200) NOT NULL,
     code VARCHAR(50) NOT NULL,
-    platform VARCHAR(30) NOT NULL CHECK (platform IN ('taobao','tmall','jd','pdd','1688','douyin','kuaishou','amazon','shopee','lazada','ebay','etsy','custom')),
+    platform VARCHAR(30) NOT NULL CHECK (platform IN ('taobao','tmall','jd','pdd','1688','douyin','kuaishou','xiaohongshu','suning','vip','amazon','ebay','aliexpress','shopee','lazada','walmart','etsy','shein','temu','custom')),
     type VARCHAR(20) NOT NULL CHECK (type IN ('api','web_scrape','rss','file_upload')),
     base_url TEXT,
     config JSONB,
@@ -61,7 +61,7 @@ CREATE TABLE crawl_tasks (
     tenant_id BIGINT NOT NULL REFERENCES tenants(id),
     source_id BIGINT NOT NULL REFERENCES data_sources(id),
     name VARCHAR(200) NOT NULL,
-    type VARCHAR(30) NOT NULL CHECK (type IN ('product_list','product_detail','price_monitor','review','seller','keyword_rank','category','shop')),
+    type VARCHAR(30) NOT NULL CHECK (type IN ('product_list','product_detail','price_monitor','review','seller','keyword_rank','category','shop','module')),
     keywords JSONB,
     category_id VARCHAR(100),
     urls JSONB,
@@ -299,3 +299,30 @@ CREATE TABLE alert_events (
 );
 CREATE INDEX idx_alert_events_status ON alert_events(status);
 CREATE INDEX idx_alert_events_fired ON alert_events(fired_at);
+
+-- ═══════════════════════════════════════════
+--  模块执行记录
+-- ═══════════════════════════════════════════
+CREATE TABLE module_executions (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL REFERENCES tenants(id),
+    module_id VARCHAR(50) NOT NULL,
+    task_id BIGINT REFERENCES crawl_tasks(id),
+    keywords JSONB,
+    urls JSONB,
+    max_pages INT DEFAULT 5,
+    max_items INT DEFAULT 100,
+    items_found INT DEFAULT 0,
+    items_saved INT DEFAULT 0,
+    pages INT DEFAULT 0,
+    errors JSONB,
+    warnings JSONB,
+    result_data JSONB,
+    duration_ms INT DEFAULT 0,
+    status VARCHAR(20) DEFAULT 'running' CHECK (status IN ('running','completed','failed')),
+    started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    finished_at TIMESTAMP
+);
+CREATE INDEX idx_module_exec_module ON module_executions(module_id);
+CREATE INDEX idx_module_exec_tenant ON module_executions(tenant_id);
+CREATE INDEX idx_module_exec_time ON module_executions(started_at);

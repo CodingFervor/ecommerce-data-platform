@@ -16,6 +16,7 @@ import (
 	"github.com/CodingFervor/ecommerce-data-platform/internal/cache"
 	"github.com/CodingFervor/ecommerce-data-platform/internal/config"
 	"github.com/CodingFervor/ecommerce-data-platform/internal/crawler"
+	"github.com/CodingFervor/ecommerce-data-platform/internal/crawler/modules"
 	"github.com/CodingFervor/ecommerce-data-platform/internal/database"
 	"github.com/CodingFervor/ecommerce-data-platform/internal/middleware"
 	"github.com/CodingFervor/ecommerce-data-platform/internal/service"
@@ -159,6 +160,11 @@ func main() {
 			auth.POST("/tenants", CreateTenant)
 			auth.GET("/users", ListUsers)
 			auth.POST("/users", CreateUser)
+
+			// ─── 抓取模块 ───
+			auth.GET("/modules", ListModules)
+			auth.GET("/modules/:id", GetModule)
+			auth.POST("/modules/:id/execute", ExecuteModule)
 		}
 	}
 
@@ -344,3 +350,69 @@ func ListTenants(c *gin.Context)  { c.JSON(http.StatusOK, gin.H{"data": []gin.H{
 func CreateTenant(c *gin.Context) { c.JSON(http.StatusCreated, gin.H{"message": "tenant created"}) }
 func ListUsers(c *gin.Context)    { c.JSON(http.StatusOK, gin.H{"data": []gin.H{}}) }
 func CreateUser(c *gin.Context)   { c.JSON(http.StatusCreated, gin.H{"message": "user created"}) }
+
+// ═══════════════════════════════════════════
+//  Crawl Modules
+// ═══════════════════════════════════════════
+
+func ListModules(c *gin.Context) {
+	list := modules.ModuleList()
+	c.JSON(http.StatusOK, gin.H{"data": list, "total": len(list)})
+}
+
+func GetModule(c *gin.Context) {
+	id := c.Param("id")
+	m, ok := modules.Get(id)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "module not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{
+		"id":          m.ID(),
+		"name":        m.Name(),
+		"category":    m.Category(),
+		"description": m.Description(),
+	}})
+}
+
+func ExecuteModule(c *gin.Context) {
+	id := c.Param("id")
+	m, ok := modules.Get(id)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "module not found"})
+		return
+	}
+	var req struct {
+		Keywords   []string               `json:"keywords"`
+		URLs       []string               `json:"urls"`
+		MaxPages   int                    `json:"max_pages"`
+		MaxItems   int                    `json:"max_items"`
+		CategoryID string                 `json:"category_id"`
+		Extra      map[string]interface{} `json:"extra"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.MaxPages == 0 {
+		req.MaxPages = 5
+	}
+	if req.MaxItems == 0 {
+		req.MaxItems = 100
+	}
+
+	params := &modules.ModuleParams{
+		Keywords:   req.Keywords,
+		URLs:       req.URLs,
+		MaxPages:   req.MaxPages,
+		MaxItems:   req.MaxItems,
+		CategoryID: req.CategoryID,
+		Extra:      req.Extra,
+	}
+	result, err := m.Execute(c.Request.Context(), params)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": result})
+}
