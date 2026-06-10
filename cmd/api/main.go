@@ -165,6 +165,11 @@ func main() {
 			auth.GET("/modules", ListModules)
 			auth.GET("/modules/:id", GetModule)
 			auth.POST("/modules/:id/execute", ExecuteModule)
+
+			// ─── 反检测系统 ───
+			auth.GET("/antidetect/stats", AntiDetectStats)
+			auth.POST("/antidetect/rotate", AntiDetectRotate)
+			auth.POST("/antidetect/config", AntiDetectUpdateConfig)
 		}
 	}
 
@@ -415,4 +420,45 @@ func ExecuteModule(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"data": result})
+}
+
+// ═══════════════════════════════════════════
+//  Anti-Detection System
+// ═══════════════════════════════════════════
+
+func AntiDetectStats(c *gin.Context) {
+	stats := scheduler.Engine().AntiDetectStats()
+	c.JSON(http.StatusOK, gin.H{"data": stats})
+}
+
+func AntiDetectRotate(c *gin.Context) {
+	scheduler.Engine().GetAntiDetect().RotateAll()
+	c.JSON(http.StatusOK, gin.H{"message": "identity rotated"})
+}
+
+func AntiDetectUpdateConfig(c *gin.Context) {
+	var req struct {
+		Mode            string `json:"mode"`
+		RequestsPerHour int    `json:"requests_per_hour"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	ad := scheduler.Engine().GetAntiDetect()
+	if ad != nil {
+		if req.Mode != "" {
+			switch req.Mode {
+			case "stealth":
+				*ad = *NewAntiDetect(StealthAntiDetectConfig())
+			case "fast":
+				*ad = *NewAntiDetect(FastAntiDetectConfig())
+			default:
+				*ad = *NewAntiDetect(DefaultAntiDetectConfig())
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{"message": "anti-detect config updated", "mode": req.Mode})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "anti-detect not enabled"})
 }

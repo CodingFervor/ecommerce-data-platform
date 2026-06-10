@@ -43,6 +43,7 @@ type Engine struct {
 	userAgents  []string
 	proxy       func(*http.Request) (*url.URL, error)
 	lastRequest time.Time
+	antiDetect  *AntiDetect // integrated anti-detection system
 }
 
 // Option configures the Engine.
@@ -85,6 +86,30 @@ func WithTLSVerify(skip bool) Option {
 	}
 }
 
+// WithAntiDetect enables the anti-detection system with the given config.
+func WithAntiDetect(cfg AntiDetectConfig) Option {
+	return func(e *Engine) {
+		ad := NewAntiDetect(cfg)
+		e.antiDetect = ad
+		// Replace transport with stealth transport
+		e.client.Transport = ad.GetTransport()
+		// Sync proxy
+		if e.proxy != nil {
+			ad.transport.proxyFn = e.proxy
+		}
+	}
+}
+
+// WithStealthMode enables maximum anti-detection (convenience shortcut).
+func WithStealthMode() Option {
+	return WithAntiDetect(StealthAntiDetectConfig())
+}
+
+// WithFastMode enables minimal anti-detection for speed-critical tasks.
+func WithFastMode() Option {
+	return WithAntiDetect(FastAntiDetectConfig())
+}
+
 // NewEngine creates a crawling engine with the given options.
 func NewEngine(opts ...Option) *Engine {
 	transport := &http.Transport{
@@ -107,7 +132,7 @@ func NewEngine(opts ...Option) *Engine {
 		opt(e)
 	}
 	// Apply proxy to transport
-	if e.proxy != nil {
+	if e.proxy != nil && e.antiDetect == nil {
 		transport.Proxy = e.proxy
 	}
 	return e
@@ -127,8 +152,23 @@ func (e *Engine) Fetch(ctx context.Context, req *Request) (*Response, error) {
 			}
 		}
 
-		// Rate limiting delay
-		e.rateLimitDelay()
+		// Anti-detection preparation (behavior delay, session, headers, cookies)
+		if e.antiDetect != nil && e.antiDetect.IsEnabled() {
+			if err := e.antiDetect.PrepareRequest(ctx, req.URL, req); err != nil {
+				if IsAntiBlockError(err) {
+					logger.Warn("anti-block detected, will retry with new identity",
+						"url", req.URL, "error", err)
+					lastErr = err
+					// Rotate and retry
+					e.antiDetect.RotateAll()
+					continue
+				}
+				return nil, err
+			}
+		} else {
+			// Legacy rate limiting delay
+			e.rateLimitDelay()
+		}
 
 		resp, err := e.doRequest(ctx, req)
 		if err != nil {
@@ -137,9 +177,26 @@ func (e *Engine) Fetch(ctx context.Context, req *Request) (*Response, error) {
 			continue
 		}
 
+		// Anti-detection response processing (CAPTCHA detection, session cookies)
+		if e.antiDetect != nil && e.antiDetect.IsEnabled() {
+			if processErr := e.antiDetect.ProcessResponse(ctx, resp, req.URL); processErr != nil {
+				if IsAntiBlockError(processErr) {
+					logger.Warn("anti-block in response",
+						"url", req.URL, "status", resp.StatusCode, "error", processErr)
+					lastErr = processErr
+					// Rotate identity and retry
+					e.antiDetect.RotateAll()
+					continue
+				}
+				// Non-fatal processing error, return the response anyway
+				logger.Warn("anti-detect response processing warning",
+					"url", req.URL, "error", processErr)
+			}
+		}
+
 		// Handle HTTP errors
 		if resp.StatusCode >= 500 {
-			resp.Body = nil // response body already read
+			resp.Body = nil
 			lastErr = fmt.Errorf("server error: %d", resp.StatusCode)
 			logger.Warn("server error", "status", resp.StatusCode, "url", req.URL)
 			continue
@@ -148,11 +205,26 @@ func (e *Engine) Fetch(ctx context.Context, req *Request) (*Response, error) {
 		if resp.StatusCode == 429 {
 			retryAfter := 30 * time.Second
 			logger.Warn("rate limited, backing off", "url", req.URL)
+			// Rotate identity on rate limit
+			if e.antiDetect != nil {
+				e.antiDetect.RotateAll()
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(retryAfter):
 			}
+			continue
+		}
+
+		// Handle 403 (likely anti-bot)
+		if resp.StatusCode == 403 {
+			if e.antiDetect != nil {
+				parsedURL, _ := url.Parse(req.URL)
+				e.antiDetect.Rotate(parsedURL.Host)
+				logger.Warn("403 received, rotated identity", "url", req.URL)
+			}
+			lastErr = fmt.Errorf("forbidden: %d", resp.StatusCode)
 			continue
 		}
 
@@ -168,8 +240,14 @@ func (e *Engine) doRequest(ctx context.Context, req *Request) (*Response, error)
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 
-	// Anti-detection headers
-	e.applyHeaders(httpReq, req)
+	// Apply headers
+	if e.antiDetect != nil && e.antiDetect.IsEnabled() {
+		// Anti-detect already prepared headers in req.Headers
+		e.applyAntiDetectHeaders(httpReq, req)
+	} else {
+		// Legacy header application
+		e.applyHeaders(httpReq, req)
+	}
 
 	// Cookies
 	for _, c := range req.Cookies {
@@ -206,7 +284,19 @@ func (e *Engine) doRequest(ctx context.Context, req *Request) (*Response, error)
 	}, nil
 }
 
-// applyHeaders sets anti-detection headers.
+// applyAntiDetectHeaders applies headers prepared by the anti-detection system.
+func (e *Engine) applyAntiDetectHeaders(req *http.Request, crawlReq *Request) {
+	// First apply anti-detect prepared headers
+	for k, v := range crawlReq.Headers {
+		req.Header.Set(k, v)
+	}
+	// Apply any additional cookies not already in anti-detect session
+	for _, c := range crawlReq.Cookies {
+		req.AddCookie(c)
+	}
+}
+
+// applyHeaders sets anti-detection headers (legacy fallback).
 func (e *Engine) applyHeaders(req *http.Request, crawlReq *Request) {
 	// Random User-Agent
 	req.Header.Set("User-Agent", e.randomUserAgent())
@@ -232,14 +322,16 @@ func (e *Engine) applyHeaders(req *http.Request, crawlReq *Request) {
 	}
 
 	// Referer: set from meta if available
-	if referer, ok := crawlReq.Meta["referer"].(string); ok {
-		req.Header.Set("Referer", referer)
-	} else {
-		req.Header.Set("Referer", req.URL.Scheme+"://"+req.URL.Host+"/")
+	if crawlReq.Meta != nil {
+		if referer, ok := crawlReq.Meta["referer"].(string); ok {
+			req.Header.Set("Referer", referer)
+		} else {
+			req.Header.Set("Referer", req.URL.Scheme+"://"+req.URL.Host+"/")
+		}
 	}
 }
 
-// rateLimitDelay adds a random delay between requests.
+// rateLimitDelay adds a random delay between requests (legacy).
 func (e *Engine) rateLimitDelay() {
 	if e.delayMin <= 0 {
 		return
@@ -265,6 +357,19 @@ func (e *Engine) randomUserAgent() string {
 		return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 	}
 	return e.userAgents[rand.Intn(len(e.userAgents))]
+}
+
+// GetAntiDetect returns the anti-detection system (nil if not enabled).
+func (e *Engine) GetAntiDetect() *AntiDetect {
+	return e.antiDetect
+}
+
+// AntiDetectStats returns anti-detection statistics.
+func (e *Engine) AntiDetectStats() map[string]interface{} {
+	if e.antiDetect == nil {
+		return map[string]interface{}{"enabled": false}
+	}
+	return e.antiDetect.Stats()
 }
 
 func randomDuration(min, max time.Duration) time.Duration {

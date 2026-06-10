@@ -26,14 +26,14 @@ type Scheduler struct {
 	tasks    map[int64]context.CancelFunc // taskID -> cancel func
 }
 
-// NewScheduler creates a task scheduler.
+// NewScheduler creates a task scheduler with anti-detection enabled.
 func NewScheduler(db *sql.DB, workers int) *Scheduler {
 	if workers <= 0 {
 		workers = 5
 	}
 	return &Scheduler{
 		db:      db,
-		engine:  NewEngine(WithRetries(3), WithDelay(2*time.Second, 6*time.Second)),
+		engine:  NewEngine(WithRetries(3), WithDelay(2*time.Second, 6*time.Second), WithAntiDetect(DefaultAntiDetectConfig())),
 		workers: workers,
 		tasks:   make(map[int64]context.CancelFunc),
 	}
@@ -109,12 +109,17 @@ func (s *Scheduler) CancelTask(taskID int64) {
 // RunningTasks returns IDs of currently running tasks.
 func (s *Scheduler) RunningTasks() []int64 {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.Unlock()
 	var ids []int64
 	for id := range s.tasks {
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+// Engine returns the crawler engine used by the scheduler.
+func (s *Scheduler) Engine() *Engine {
+	return s.engine
 }
 
 // ExecuteModule runs a module by ID with the given params (exposed for API use).

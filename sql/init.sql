@@ -326,3 +326,64 @@ CREATE TABLE module_executions (
 CREATE INDEX idx_module_exec_module ON module_executions(module_id);
 CREATE INDEX idx_module_exec_tenant ON module_executions(tenant_id);
 CREATE INDEX idx_module_exec_time ON module_executions(started_at);
+
+-- ═══════════════════════════════════════════
+--  反检测配置 & 域名规则
+-- ═══════════════════════════════════════════
+CREATE TABLE antidetect_config (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL REFERENCES tenants(id),
+    mode VARCHAR(20) DEFAULT 'normal' CHECK (mode IN ('stealth','normal','fast')),
+    requests_per_hour INT DEFAULT 200,
+    jitter_percent INT DEFAULT 30,
+    max_session_age_minutes INT DEFAULT 30,
+    max_session_requests INT DEFAULT 80,
+    captcha_cooldown_minutes INT DEFAULT 5,
+    enable_tls_fingerprint BOOLEAN DEFAULT TRUE,
+    enable_http2 BOOLEAN DEFAULT TRUE,
+    enable_session_rotation BOOLEAN DEFAULT TRUE,
+    enable_behavior_sim BOOLEAN DEFAULT TRUE,
+    enable_captcha_detect BOOLEAN DEFAULT TRUE,
+    enable_referer_chain BOOLEAN DEFAULT TRUE,
+    enable_cookie_seeding BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id)
+);
+
+CREATE TABLE antidetect_domain_rules (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL REFERENCES tenants(id),
+    domain VARCHAR(200) NOT NULL,
+    requests_per_hour INT DEFAULT 100,
+    min_delay_ms INT DEFAULT 3000,
+    max_delay_ms INT DEFAULT 10000,
+    captcha_cooldown_ms INT DEFAULT 600000,
+    max_requests_per_session INT DEFAULT 30,
+    required_headers JSONB,
+    forbidden_headers JSONB,
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id, domain)
+);
+CREATE INDEX idx_antidetect_rules_tenant ON antidetect_domain_rules(tenant_id);
+
+CREATE TABLE antidetect_events (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL REFERENCES tenants(id),
+    event_type VARCHAR(30) NOT NULL,
+    domain VARCHAR(200),
+    url TEXT,
+    captcha_type VARCHAR(30),
+    confidence DECIMAL(3,2),
+    action_taken VARCHAR(30),
+    profile_used VARCHAR(50),
+    proxy_used VARCHAR(200),
+    session_id VARCHAR(100),
+    details JSONB,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_antidetect_events_type ON antidetect_events(event_type);
+CREATE INDEX idx_antidetect_events_time ON antidetect_events(created_at);
+CREATE INDEX idx_antidetect_events_tenant ON antidetect_events(tenant_id);

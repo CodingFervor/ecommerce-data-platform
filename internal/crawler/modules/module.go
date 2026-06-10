@@ -64,17 +64,16 @@ func (r *Registry) Register(m Module) { r.modules[m.ID()] = m }
 func (r *Registry) Get(id string) (Module, bool) { m, ok := r.modules[id]; return m, ok }
 func (r *Registry) All() map[string]Module { return r.modules }
 
-// NewEngine creates a crawler engine for module use.
+// NewEngine creates a crawler engine for module use with anti-detection enabled.
 func NewEngine(db *sql.DB, proxyGroupID int64, rateLimit int) *crawler.Engine {
+	cfg := crawler.DefaultAntiDetectConfig()
+	if rateLimit > 0 {
+		cfg.RequestsPerHour = rateLimit * 60 // convert RPM to RPH
+	}
 	opts := []crawler.Option{
 		crawler.WithRetries(3),
 		crawler.WithDelay(2e9, 6e9), // 2-6 seconds
-	}
-	if rateLimit > 0 {
-		opts = append(opts, crawler.WithDelay(
-			int64(1e9/rateLimit)*int64(1),
-			int64(2e9/rateLimit)*int64(1),
-		))
+		crawler.WithAntiDetect(cfg),
 	}
 	return crawler.NewEngine(opts...)
 }
