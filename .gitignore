@@ -1,0 +1,7 @@
+bin/
+*.exe *.dll *.so *.dylib *.test *.out coverage.html
+go.work go.work.sum vendor/
+.idea/ .vscode/ *.swp *.swo *~ .DS_Store
+.env .env.local .env.*.local
+*.log logs/
+Thumbs.db Desktop.ini
