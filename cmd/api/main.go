@@ -15,6 +15,7 @@ import (
 
 	"github.com/CodingFervor/ecommerce-data-platform/internal/cache"
 	"github.com/CodingFervor/ecommerce-data-platform/internal/config"
+	"github.com/CodingFervor/ecommerce-data-platform/internal/crawler"
 	"github.com/CodingFervor/ecommerce-data-platform/internal/database"
 	"github.com/CodingFervor/ecommerce-data-platform/internal/middleware"
 	"github.com/CodingFervor/ecommerce-data-platform/internal/service"
@@ -23,6 +24,7 @@ import (
 )
 
 var svc *service.Context
+var scheduler *crawler.Scheduler
 
 func main() {
 	cfg, err := config.Load("configs/config.yaml")
@@ -46,6 +48,12 @@ func main() {
 
 	jwt.SetSecret(cfg.JWT.Secret)
 	svc = service.NewContext()
+
+	// Start crawler scheduler
+	scheduler = crawler.NewScheduler(database.DB, 5)
+	schedCtx, schedCancel := context.WithCancel(context.Background())
+	defer schedCancel()
+	go scheduler.Start(schedCtx)
 
 	if cfg.Server.Mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
@@ -166,6 +174,8 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 	logger.Info("shutting down server...")
+	scheduler.Stop()
+	schedCancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
@@ -234,10 +244,21 @@ func CreateTask(c *gin.Context)       { c.JSON(http.StatusCreated, gin.H{"messag
 func GetTask(c *gin.Context)          { c.JSON(http.StatusOK, gin.H{"data": gin.H{}}) }
 func UpdateTask(c *gin.Context)       { c.JSON(http.StatusOK, gin.H{"message": "task updated"}) }
 func DeleteTask(c *gin.Context)       { c.JSON(http.StatusOK, gin.H{"message": "task deleted"}) }
-func StartTask(c *gin.Context)        { c.JSON(http.StatusOK, gin.H{"message": "task started"}) }
+func StartTask(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err := scheduler.StartTask(id); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "task started", "task_id": id})
+}
 func PauseTask(c *gin.Context)        { c.JSON(http.StatusOK, gin.H{"message": "task paused"}) }
 func ResumeTask(c *gin.Context)       { c.JSON(http.StatusOK, gin.H{"message": "task resumed"}) }
-func CancelTask(c *gin.Context)       { c.JSON(http.StatusOK, gin.H{"message": "task cancelled"}) }
+func CancelTask(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	scheduler.CancelTask(id)
+	c.JSON(http.StatusOK, gin.H{"message": "task cancelled", "task_id": id})
+}
 func CloneTask(c *gin.Context)        { c.JSON(http.StatusCreated, gin.H{"message": "task cloned"}) }
 func ListTaskLogs(c *gin.Context)     { c.JSON(http.StatusOK, gin.H{"data": []gin.H{}}) }
 func BatchStartTasks(c *gin.Context)  { c.JSON(http.StatusOK, gin.H{"message": "batch started"}) }
